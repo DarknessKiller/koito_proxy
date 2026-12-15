@@ -3,6 +3,7 @@ package app
 import (
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"koito_proxy/internal/admin"
@@ -22,11 +23,21 @@ func (a *App) SetupRoute() {
 	r := a.engine
 
 	// Base Router
+	if trusted := parseTrustedProxies(a.config.TrustedProxies); len(trusted) > 0 {
+		if err := r.SetTrustedProxies(trusted); err != nil {
+			slog.Warn("invalid TRUSTED_PROXIES, trusting none", "error", err)
+			_ = r.SetTrustedProxies(nil)
+		}
+	} else {
+		_ = r.SetTrustedProxies(nil)
+	}
+
 	r.Use(
 		limit.BodyLimitMiddleware(5),
 		middleware.RequestIDMiddleware(),
 		GinSlogLogger(),
 		gin.Recovery(),
+		ratelimiter.RateLimitMiddleware(a.config),
 	)
 
 	lbAuth := auth.NewListenBrainzAuth(a.config, a.httpClient)
@@ -37,7 +48,7 @@ func (a *App) SetupRoute() {
 
 	fallbackProxy := proxy.New(a.config).Handler()
 
-	rl := r.Group("", ratelimiter.RateLimitMiddleware(a.config))
+	rl := r.Group("")
 
 	// Koito Proxy Routes
 	{
@@ -168,6 +179,15 @@ func GinSlogLogger() gin.HandlerFunc {
 			slog.Duration("latency", time.Since(start)),
 		)
 	}
+}
+func parseTrustedProxies(raw string) []string {
+	var trusted []string
+	for _, part := range strings.Split(raw, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			trusted = append(trusted, trimmed)
+		}
+	}
+	return trusted
 }
 
 func getRequestID(c *gin.Context) string {

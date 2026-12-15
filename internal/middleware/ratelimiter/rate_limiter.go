@@ -53,6 +53,50 @@ func (tb *TokenBucket) Allow(ip string) bool {
 	return false
 }
 
+type perIPBucket struct {
+	tb       *TokenBucket
+	lastSeen time.Time
+}
+
+type PerIPLimiter struct {
+	capacity    float64
+	rate        float64
+	mu          sync.Mutex
+	buckets     map[string]*perIPBucket
+	lastCleanup time.Time
+}
+
+func NewPerIPLimiter(capacity float64, rate float64) *PerIPLimiter {
+	return &PerIPLimiter{
+		capacity:    capacity,
+		rate:        rate,
+		buckets:     make(map[string]*perIPBucket),
+		lastCleanup: time.Now(),
+	}
+}
+
+func (l *PerIPLimiter) Allow(ip string) bool {
+	now := time.Now()
+
+	l.mu.Lock()
+	if now.Sub(l.lastCleanup) > time.Minute {
+		for k, v := range l.buckets {
+			if now.Sub(v.lastSeen) > 10*time.Minute {
+				delete(l.buckets, k)
+			}
+		}
+		l.lastCleanup = now
+	}
+	bucket, ok := l.buckets[ip]
+	if !ok {
+		bucket = &perIPBucket{tb: NewTokenBucket(l.capacity, l.rate)}
+		l.buckets[ip] = bucket
+	}
+	bucket.lastSeen = now
+	l.mu.Unlock()
+
+	return bucket.tb.Allow(ip)
+}
 func GlobalLimiterFactory(config *config.Config) (RateLimiter, error) {
 	if config.RateLimitEnabled != "true" {
 		return nil, fmt.Errorf("rate limiting is disabled")
@@ -65,7 +109,7 @@ func GlobalLimiterFactory(config *config.Config) (RateLimiter, error) {
 		return nil, fmt.Errorf("invalid rate limit configuration: requests_per_second=%s, burst=%s", config.RequestsPerSecond, config.Burst)
 	}
 
-	return NewTokenBucket(burst, rate), nil
+	return NewPerIPLimiter(burst, rate), nil
 }
 
 func parseRate(s string) float64 {
