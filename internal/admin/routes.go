@@ -7,6 +7,7 @@ import (
 )
 
 func RegisterRoutes(group *gin.RouterGroup, ruleService *service.RuleService, middleware ...gin.HandlerFunc) {
+	group.Use(securityHeaders())
 	group.Use(middleware...)
 
 	h := NewHandler(ruleService)
@@ -18,4 +19,13 @@ func RegisterRoutes(group *gin.RouterGroup, ruleService *service.RuleService, mi
 	group.PUT("/rules/:id", h.UpdateRule)
 	group.DELETE("/rules/:id", h.DeleteRule)
 	group.GET("/ui", UIHandler)
+}
+
+func securityHeaders() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("X-Frame-Options", "DENY")
+		c.Header("Content-Security-Policy", "frame-ancestors 'none'")
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Next()
+	}
 }

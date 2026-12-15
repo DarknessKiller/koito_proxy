@@ -2,7 +2,9 @@ package auth
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"koito_proxy/internal/config"
@@ -21,10 +23,15 @@ type KoitoAuth struct {
 	config     *config.Config
 	cache      *Cache
 	httpClient *http.Client
+	csrfSecret []byte
 }
 
 func NewKoitoAuth(cfg *config.Config, cache *Cache, httpClient *http.Client) *KoitoAuth {
-	return &KoitoAuth{config: cfg, cache: cache, httpClient: httpClient}
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		panic("failed to generate csrf secret: " + err.Error())
+	}
+	return &KoitoAuth{config: cfg, cache: cache, httpClient: httpClient, csrfSecret: secret}
 }
 
 func (a *KoitoAuth) Middleware() gin.HandlerFunc {
@@ -38,7 +45,7 @@ func (a *KoitoAuth) Middleware() gin.HandlerFunc {
 		}
 
 		if ok, found := a.cache.Get(session); found && ok {
-			setCSRFCookie(c)
+			a.setCSRFCookie(c, session)
 			c.Next()
 			return
 		}
@@ -51,7 +58,7 @@ func (a *KoitoAuth) Middleware() gin.HandlerFunc {
 		}
 
 		a.cache.Set(session, 15*time.Minute)
-		setCSRFCookie(c)
+		a.setCSRFCookie(c, session)
 		c.Next()
 	}
 }
@@ -59,39 +66,52 @@ func (a *KoitoAuth) Middleware() gin.HandlerFunc {
 const csrfCookieName = "koito_csrf"
 const csrfHeaderName = "X-CSRF-Token"
 
-func setCSRFCookie(c *gin.Context) {
-	token := ""
-	if existing, err := c.Cookie(csrfCookieName); err == nil && validCSRFToken(existing) {
-		token = existing
-	}
-	if token == "" {
-		token = newCSRFToken()
-		if token == "" {
-			return
-		}
-	}
+func (a *KoitoAuth) csrfToken(session string) string {
+	mac := hmac.New(sha256.New, a.csrfSecret)
+	mac.Write([]byte("csrf:"))
+	mac.Write([]byte(session))
+	return hex.EncodeToString(mac.Sum(nil))
+}
 
-	secure := c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+func (a *KoitoAuth) setCSRFCookie(c *gin.Context, session string) {
+	token := a.csrfToken(session)
+	secure := a.secureCookies(c)
 	c.SetSameSite(http.SameSiteStrictMode)
 	c.SetCookie(csrfCookieName, token, 0, "/", "", secure, false)
 }
 
-// RequireCSRF validates double-submit tokens on state-changing requests.
-// Use after KoitoAuth.Middleware, which issues the koito_csrf cookie.
+func (a *KoitoAuth) secureCookies(c *gin.Context) bool {
+	if strings.EqualFold(a.config.CookieSecure, "true") {
+		return true
+	}
+	if c.Request.TLS != nil {
+		return true
+	}
+	proto := strings.TrimSpace(strings.Split(c.GetHeader("X-Forwarded-Proto"), ",")[0])
+	return strings.EqualFold(proto, "https")
+}
+
+// RequireCSRF validates a session-bound double-submit token on state-changing
+// requests. Use after KoitoAuth.Middleware, which issues the koito_csrf cookie.
 func (a *KoitoAuth) RequireCSRF() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		switch c.Request.Method {
-		case http.MethodGet, http.MethodHead, http.MethodOptions:
+		if isSafeMethod(c.Request.Method) {
 			c.Next()
 			return
 		}
 
-		cookieToken, err := c.Cookie(csrfCookieName)
+		session, err := c.Cookie("koito_session")
+		cookieToken, cookieErr := c.Cookie(csrfCookieName)
 		headerToken := c.GetHeader(csrfHeaderName)
-		if err != nil || cookieToken == "" || headerToken == "" ||
-			subtle.ConstantTimeCompare([]byte(cookieToken), []byte(headerToken)) != 1 {
-			slog.Warn("csrf validation failed", "path", c.Request.URL.Path)
-			c.AbortWithStatusJSON(http.StatusForbidden, response.ErrorResponse{Error: "invalid_csrf_token"})
+		if err != nil || session == "" || cookieErr != nil || headerToken == "" {
+			a.rejectCSRF(c)
+			return
+		}
+
+		expected := a.csrfToken(session)
+		if subtle.ConstantTimeCompare([]byte(cookieToken), []byte(expected)) != 1 ||
+			subtle.ConstantTimeCompare([]byte(headerToken), []byte(expected)) != 1 {
+			a.rejectCSRF(c)
 			return
 		}
 
@@ -99,54 +119,82 @@ func (a *KoitoAuth) RequireCSRF() gin.HandlerFunc {
 	}
 }
 
-func newCSRFToken() string {
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
-		slog.Error("failed to generate csrf token", "error", err)
-		return ""
-	}
-	return hex.EncodeToString(buf)
+func (a *KoitoAuth) rejectCSRF(c *gin.Context) {
+	slog.Warn("csrf validation failed", "path", c.Request.URL.Path)
+	c.AbortWithStatusJSON(http.StatusForbidden, response.ErrorResponse{Error: "invalid_csrf_token"})
 }
 
-func validCSRFToken(token string) bool {
-	if len(token) != 64 {
-		return false
-	}
-	_, err := hex.DecodeString(token)
-	return err == nil
-}
-
-// RequireSameOrigin rejects state-changing requests whose Origin/Referer
-// does not match the request host. For browser endpoints we do not control.
+// RequireSameOrigin rejects state-changing requests whose Origin/Referer does
+// not match the request host or configured KOITO_PUBLIC_URL.
 func (a *KoitoAuth) RequireSameOrigin() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		switch c.Request.Method {
-		case http.MethodGet, http.MethodHead, http.MethodOptions:
+		if isSafeMethod(c.Request.Method) {
 			c.Next()
 			return
 		}
-
-		source := c.GetHeader("Origin")
-		if source == "" {
-			source = c.GetHeader("Referer")
-		}
-
-		if source == "" || !sameHost(source, c.Request.Host) {
-			slog.Warn("same-origin validation failed", "path", c.Request.URL.Path)
-			c.AbortWithStatusJSON(http.StatusForbidden, response.ErrorResponse{Error: "invalid_origin"})
+		if !a.sameOrigin(c) {
+			a.rejectOrigin(c)
 			return
 		}
-
 		c.Next()
 	}
 }
 
-func sameHost(rawURL, host string) bool {
-	u, err := url.Parse(rawURL)
+// RequireSameOriginForCookie applies RequireSameOrigin only to requests
+// carrying the koito_session cookie, leaving API-token clients untouched.
+func (a *KoitoAuth) RequireSameOriginForCookie() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if isSafeMethod(c.Request.Method) {
+			c.Next()
+			return
+		}
+		session, err := c.Cookie("koito_session")
+		if err != nil || session == "" {
+			c.Next()
+			return
+		}
+		if !a.sameOrigin(c) {
+			a.rejectOrigin(c)
+			return
+		}
+		c.Next()
+	}
+}
+
+func (a *KoitoAuth) rejectOrigin(c *gin.Context) {
+	slog.Warn("same-origin validation failed", "path", c.Request.URL.Path)
+	c.AbortWithStatusJSON(http.StatusForbidden, response.ErrorResponse{Error: "invalid_origin"})
+}
+
+func isSafeMethod(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	}
+	return false
+}
+
+func (a *KoitoAuth) sameOrigin(c *gin.Context) bool {
+	source := c.GetHeader("Origin")
+	if source == "" {
+		source = c.GetHeader("Referer")
+	}
+	if source == "" {
+		return false
+	}
+	u, err := url.Parse(source)
 	if err != nil || u.Host == "" {
 		return false
 	}
-	return strings.EqualFold(u.Host, host)
+	if strings.EqualFold(u.Host, c.Request.Host) {
+		return true
+	}
+	if a.config.PublicURL != "" {
+		if public, err := url.Parse(a.config.PublicURL); err == nil && public.Host != "" && strings.EqualFold(u.Host, public.Host) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *KoitoAuth) validateUpstream(ctx context.Context, token string) bool {
