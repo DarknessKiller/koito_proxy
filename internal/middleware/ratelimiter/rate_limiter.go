@@ -53,6 +53,8 @@ func (tb *TokenBucket) Allow(ip string) bool {
 	return false
 }
 
+const maxIPBuckets = 10000
+
 type perIPBucket struct {
 	tb       *TokenBucket
 	lastSeen time.Time
@@ -75,20 +77,37 @@ func NewPerIPLimiter(capacity float64, rate float64) *PerIPLimiter {
 	}
 }
 
+func (l *PerIPLimiter) evictLocked(now time.Time) {
+	for k, v := range l.buckets {
+		if now.Sub(v.lastSeen) > 10*time.Minute {
+			delete(l.buckets, k)
+		}
+	}
+	if len(l.buckets) < maxIPBuckets {
+		return
+	}
+	target := maxIPBuckets / 2
+	for k := range l.buckets {
+		if len(l.buckets) <= target {
+			break
+		}
+		delete(l.buckets, k)
+	}
+}
+
 func (l *PerIPLimiter) Allow(ip string) bool {
 	now := time.Now()
 
 	l.mu.Lock()
 	if now.Sub(l.lastCleanup) > time.Minute {
-		for k, v := range l.buckets {
-			if now.Sub(v.lastSeen) > 10*time.Minute {
-				delete(l.buckets, k)
-			}
-		}
+		l.evictLocked(now)
 		l.lastCleanup = now
 	}
 	bucket, ok := l.buckets[ip]
 	if !ok {
+		if len(l.buckets) >= maxIPBuckets {
+			l.evictLocked(now)
+		}
 		bucket = &perIPBucket{tb: NewTokenBucket(l.capacity, l.rate)}
 		l.buckets[ip] = bucket
 	}

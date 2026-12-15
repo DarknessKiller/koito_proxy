@@ -1,6 +1,7 @@
 package ratelimiter_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -172,5 +173,14 @@ var _ = Describe("PerIPLimiter", func() {
 		Expect(send("1.1.1.1:1000")).To(Equal(http.StatusOK))
 		Expect(send("1.1.1.1:1001")).To(Equal(http.StatusTooManyRequests))
 		Expect(send("2.2.2.2:1000")).To(Equal(http.StatusOK))
+	})
+	It("caps the bucket map under an IP flood", func() {
+		limiter, err := ratelimiter.GlobalLimiterFactory(newConfig(enabled, singleTokenRPS, singleTokenBurst))
+		Expect(err).NotTo(HaveOccurred())
+
+		for i := 0; i < 10050; i++ {
+			limiter.Allow(fmt.Sprintf("10.%d.%d.%d", (i>>16)&255, (i>>8)&255, i&255))
+		}
+		Expect(limiter.Allow("203.0.113.1")).To(BeTrue())
 	})
 })
