@@ -2,12 +2,16 @@ package auth
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"koito_proxy/internal/config"
 	"koito_proxy/internal/response"
 	"koito_proxy/internal/routeutil"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -52,9 +56,97 @@ func (a *KoitoAuth) Middleware() gin.HandlerFunc {
 	}
 }
 
+const csrfCookieName = "koito_csrf"
+const csrfHeaderName = "X-CSRF-Token"
+
 func setCSRFCookie(c *gin.Context) {
+	token := ""
+	if existing, err := c.Cookie(csrfCookieName); err == nil && validCSRFToken(existing) {
+		token = existing
+	}
+	if token == "" {
+		token = newCSRFToken()
+		if token == "" {
+			return
+		}
+	}
+
+	secure := c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
 	c.SetSameSite(http.SameSiteStrictMode)
-	c.SetCookie("koito_csrf", "1", 0, "/", "", false, true)
+	c.SetCookie(csrfCookieName, token, 0, "/", "", secure, false)
+}
+
+// RequireCSRF validates double-submit tokens on state-changing requests.
+// Use after KoitoAuth.Middleware, which issues the koito_csrf cookie.
+func (a *KoitoAuth) RequireCSRF() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		switch c.Request.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			c.Next()
+			return
+		}
+
+		cookieToken, err := c.Cookie(csrfCookieName)
+		headerToken := c.GetHeader(csrfHeaderName)
+		if err != nil || cookieToken == "" || headerToken == "" ||
+			subtle.ConstantTimeCompare([]byte(cookieToken), []byte(headerToken)) != 1 {
+			slog.Warn("csrf validation failed", "path", c.Request.URL.Path)
+			c.AbortWithStatusJSON(http.StatusForbidden, response.ErrorResponse{Error: "invalid_csrf_token"})
+			return
+		}
+
+		c.Next()
+	}
+}
+
+func newCSRFToken() string {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		slog.Error("failed to generate csrf token", "error", err)
+		return ""
+	}
+	return hex.EncodeToString(buf)
+}
+
+func validCSRFToken(token string) bool {
+	if len(token) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(token)
+	return err == nil
+}
+
+// RequireSameOrigin rejects state-changing requests whose Origin/Referer
+// does not match the request host. For browser endpoints we do not control.
+func (a *KoitoAuth) RequireSameOrigin() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		switch c.Request.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			c.Next()
+			return
+		}
+
+		source := c.GetHeader("Origin")
+		if source == "" {
+			source = c.GetHeader("Referer")
+		}
+
+		if source == "" || !sameHost(source, c.Request.Host) {
+			slog.Warn("same-origin validation failed", "path", c.Request.URL.Path)
+			c.AbortWithStatusJSON(http.StatusForbidden, response.ErrorResponse{Error: "invalid_origin"})
+			return
+		}
+
+		c.Next()
+	}
+}
+
+func sameHost(rawURL, host string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, host)
 }
 
 func (a *KoitoAuth) validateUpstream(ctx context.Context, token string) bool {

@@ -68,6 +68,7 @@ func (a *App) SetupRoute(ctx context.Context) {
 		rl.POST(
 			"/apis/web/v1/:entity/:id/merge",
 			koitoAuth.Middleware(),
+			koitoAuth.RequireSameOrigin(),
 			koitoHandler.InterceptMerge,
 		)
 
@@ -75,6 +76,7 @@ func (a *App) SetupRoute(ctx context.Context) {
 			rl.Group("/apis/admin"),
 			a.ruleService,
 			koitoAuth.Middleware(),
+			koitoAuth.RequireCSRF(),
 		)
 	}
 
