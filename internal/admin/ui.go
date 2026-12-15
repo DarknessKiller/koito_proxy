@@ -1164,9 +1164,12 @@ function kpOnSearch() {
 }
 
 function kpEsc(s) {
-  var d = document.createElement('div');
-  d.appendChild(document.createTextNode(s));
-  return d.innerHTML;
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function kpCSRF() {
@@ -1309,7 +1312,7 @@ function kpSaveRule(e) {
 function kpOpenDelete(id) {
   kpDeleteId = id;
   var r = kpRules.find(function (x) { return x.id === id; });
-  var info = r ? kpEsc(r.match_track_name || r.match_artist_name || r.id) : id;
+  var info = r ? (r.match_track_name || r.match_artist_name || r.id) : id;
   document.getElementById('kpDeleteInfo').textContent = 'Rule: ' + info;
   document.getElementById('kpDeleteModal').style.display = 'flex';
 }
