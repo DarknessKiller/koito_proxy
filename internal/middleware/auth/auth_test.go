@@ -241,28 +241,28 @@ var _ = Describe("KoitoAuth RequireSameOrigin", func() {
 		Expect(rec.Code).To(Equal(http.StatusOK))
 	})
 
-	It("allows cookie-less mutations through RequireSameOriginForCookie", func() {
+	It("rejects cookie-less mutations without Origin", func() {
 		r := gin.New()
 		authObj := auth.NewKoitoAuth(&config.Config{UpstreamURL: "http://localhost:9999"}, auth.NewCache(), &http.Client{})
-		r.Use(authObj.RequireSameOriginForCookie())
+		r.Use(authObj.RequireSameOrigin())
 		r.Any("/test", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "http://proxy.example/test", nil)
-		r.ServeHTTP(rec, req)
-		Expect(rec.Code).To(Equal(http.StatusOK))
-	})
-
-	It("rejects cookie-carrying mutations without Origin via RequireSameOriginForCookie", func() {
-		r := gin.New()
-		authObj := auth.NewKoitoAuth(&config.Config{UpstreamURL: "http://localhost:9999"}, auth.NewCache(), &http.Client{})
-		r.Use(authObj.RequireSameOriginForCookie())
-		r.Any("/test", func(c *gin.Context) { c.Status(http.StatusOK) })
-
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "http://proxy.example/test", nil)
-		req.AddCookie(&http.Cookie{Name: "koito_session", Value: "abc"})
 		r.ServeHTTP(rec, req)
 		Expect(rec.Code).To(Equal(http.StatusForbidden))
+	})
+
+	It("accepts matching Origin without session cookie", func() {
+		r := gin.New()
+		authObj := auth.NewKoitoAuth(&config.Config{UpstreamURL: "http://localhost:9999"}, auth.NewCache(), &http.Client{})
+		r.Use(authObj.RequireSameOrigin())
+		r.Any("/test", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "http://proxy.example/test", nil)
+		req.Header.Set("Origin", "http://proxy.example")
+		r.ServeHTTP(rec, req)
+		Expect(rec.Code).To(Equal(http.StatusOK))
 	})
 })

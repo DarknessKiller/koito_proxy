@@ -42,6 +42,9 @@ func (p *Proxy) Handler() func(c *gin.Context) {
 }
 
 func injectOverlay(r *http.Response) error {
+	r.Header.Set("X-Frame-Options", "DENY")
+	r.Header.Add("Content-Security-Policy", "frame-ancestors 'none'")
+
 	ct := r.Header.Get("Content-Type")
 	if !strings.HasPrefix(ct, "text/html") {
 		return nil

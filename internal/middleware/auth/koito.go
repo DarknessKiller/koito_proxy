@@ -27,9 +27,15 @@ type KoitoAuth struct {
 }
 
 func NewKoitoAuth(cfg *config.Config, cache *Cache, httpClient *http.Client) *KoitoAuth {
-	secret := make([]byte, 32)
-	if _, err := rand.Read(secret); err != nil {
-		panic("failed to generate csrf secret: " + err.Error())
+	secret := []byte(cfg.CSRFSecret)
+	if len(secret) < 32 {
+		if len(secret) > 0 {
+			slog.Warn("CSRF_SECRET shorter than 32 bytes, using random per-process secret")
+		}
+		secret = make([]byte, 32)
+		if _, err := rand.Read(secret); err != nil {
+			panic("failed to generate csrf secret: " + err.Error())
+		}
 	}
 	return &KoitoAuth{config: cfg, cache: cache, httpClient: httpClient, csrfSecret: secret}
 }
@@ -129,27 +135,6 @@ func (a *KoitoAuth) rejectCSRF(c *gin.Context) {
 func (a *KoitoAuth) RequireSameOrigin() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if isSafeMethod(c.Request.Method) {
-			c.Next()
-			return
-		}
-		if !a.sameOrigin(c) {
-			a.rejectOrigin(c)
-			return
-		}
-		c.Next()
-	}
-}
-
-// RequireSameOriginForCookie applies RequireSameOrigin only to requests
-// carrying the koito_session cookie, leaving API-token clients untouched.
-func (a *KoitoAuth) RequireSameOriginForCookie() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		if isSafeMethod(c.Request.Method) {
-			c.Next()
-			return
-		}
-		session, err := c.Cookie("koito_session")
-		if err != nil || session == "" {
 			c.Next()
 			return
 		}

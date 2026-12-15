@@ -14,6 +14,7 @@ type Config struct {
 	Burst             string
 	PublicURL         string // external URL the proxy is served under, if behind a reverse proxy
 	CookieSecure      string // force Secure flag on cookies, e.g., "true" or "false"
+	CSRFSecret        string // shared HMAC secret for CSRF tokens; random per process when unset
 }
 
 func Load() (*Config, error) {
@@ -26,6 +27,7 @@ func Load() (*Config, error) {
 		Burst:             checkEnv("RATE_BURST", "20"),
 		PublicURL:         checkEnv("KOITO_PUBLIC_URL", ""),
 		CookieSecure:      checkEnv("COOKIE_SECURE", "false"),
+		CSRFSecret:        checkEnv("CSRF_SECRET", ""),
 	}, nil
 }
 

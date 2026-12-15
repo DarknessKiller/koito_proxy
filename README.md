@@ -127,7 +127,9 @@ services:
 | `KOITO_URL`  | Yes      | -                    | URL of the upstream Koito instance that requests will be forwarded to. |
 | `PROXY_PORT` | No       | `4112`               | Port the proxy listens on inside the container.                        |
 | `PROXY_DB`   | No       | `/app/data/koito_proxy.db` | Path to the SQLite database file used for rule storage.                |
-
+| `KOITO_PUBLIC_URL` | No | - | External URL the proxy is served under, for same-origin checks behind a reverse proxy. |
+| `COOKIE_SECURE` | No | `false` | Force the `Secure` flag on proxy-issued cookies (auto-detected from TLS/X-Forwarded-Proto). |
+| `CSRF_SECRET` | No | random per process | Shared secret (32+ bytes) for signing CSRF tokens. Set it for stable tokens across restarts or replicas. |
 ### Example: Custom Database File
 
 ```yaml
