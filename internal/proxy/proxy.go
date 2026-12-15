@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"koito_proxy/internal/config"
 	"log/slog"
@@ -31,6 +32,14 @@ func New(cfg *config.Config) *Proxy {
 			pr.Out.Host = parsed.Host
 		},
 		ModifyResponse: injectOverlay,
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			var urlErr *url.Error
+			if errors.As(err, &urlErr) {
+				err = urlErr.Err
+			}
+			slog.Error("upstream proxy error", "method", r.Method, "path", r.URL.Path, "error", err)
+			http.Error(w, "upstream unavailable", http.StatusBadGateway)
+		},
 	}
 	return &Proxy{target: parsed, rp: rp}
 }
@@ -42,6 +51,9 @@ func (p *Proxy) Handler() func(c *gin.Context) {
 }
 
 func injectOverlay(r *http.Response) error {
+	r.Header.Set("X-Frame-Options", "DENY")
+	r.Header.Add("Content-Security-Policy", "frame-ancestors 'none'")
+
 	ct := r.Header.Get("Content-Type")
 	if !strings.HasPrefix(ct, "text/html") {
 		return nil

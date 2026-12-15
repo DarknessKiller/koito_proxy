@@ -1,6 +1,7 @@
 package ratelimiter_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -18,13 +19,13 @@ const (
 	enabled  = "true"
 	disabled = "false"
 
-	defaultRPS  = "10"
+	defaultRPS   = "10"
 	defaultBurst = "5"
 
-	singleTokenRPS  = "1"
+	singleTokenRPS   = "1"
 	singleTokenBurst = "1"
 
-	invalidRPS  = "0"
+	invalidRPS   = "0"
 	invalidBurst = "0"
 
 	testPath = "/test"
@@ -143,5 +144,43 @@ var _ = Describe("RateLimitMiddleware", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(limiter).NotTo(BeNil())
 		})
+	})
+})
+
+var _ = Describe("PerIPLimiter", func() {
+	It("gives each client IP an independent bucket", func() {
+		limiter, err := ratelimiter.GlobalLimiterFactory(newConfig(enabled, singleTokenRPS, singleTokenBurst))
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(limiter.Allow("1.1.1.1")).To(BeTrue())
+		Expect(limiter.Allow("1.1.1.1")).To(BeFalse())
+		Expect(limiter.Allow("2.2.2.2")).To(BeTrue())
+	})
+
+	It("does not let one exhausted client block another via middleware", func() {
+		router := gin.New()
+		router.Use(ratelimiter.RateLimitMiddleware(newConfig(enabled, singleTokenRPS, singleTokenBurst)))
+		router.Any("/*path", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true}) })
+
+		send := func(remoteAddr string) int {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, testPath, nil)
+			req.RemoteAddr = remoteAddr
+			router.ServeHTTP(rec, req)
+			return rec.Code
+		}
+
+		Expect(send("1.1.1.1:1000")).To(Equal(http.StatusOK))
+		Expect(send("1.1.1.1:1001")).To(Equal(http.StatusTooManyRequests))
+		Expect(send("2.2.2.2:1000")).To(Equal(http.StatusOK))
+	})
+	It("caps the bucket map under an IP flood", func() {
+		limiter, err := ratelimiter.GlobalLimiterFactory(newConfig(enabled, singleTokenRPS, singleTokenBurst))
+		Expect(err).NotTo(HaveOccurred())
+
+		for i := 0; i < 10050; i++ {
+			limiter.Allow(fmt.Sprintf("10.%d.%d.%d", (i>>16)&255, (i>>8)&255, i&255))
+		}
+		Expect(limiter.Allow("203.0.113.1")).To(BeTrue())
 	})
 })

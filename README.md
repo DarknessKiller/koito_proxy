@@ -118,6 +118,7 @@ services:
     restart: unless-stopped
 ```
 
+
 ---
 
 ## Environment Variables
@@ -127,7 +128,13 @@ services:
 | `KOITO_URL`  | Yes      | -                    | URL of the upstream Koito instance that requests will be forwarded to. |
 | `PROXY_PORT` | No       | `4112`               | Port the proxy listens on inside the container.                        |
 | `PROXY_DB`   | No       | `/app/data/koito_proxy.db` | Path to the SQLite database file used for rule storage.                |
-
+| `KOITO_PUBLIC_URL` | No | - | External URL the proxy is served under, for same-origin checks behind a reverse proxy. |
+| `COOKIE_SECURE` | No | `false` | Force the `Secure` flag on proxy-issued cookies (auto-detected from TLS/X-Forwarded-Proto). |
+| `CSRF_SECRET` | No | random per process | Shared secret (32+ bytes) for signing CSRF tokens. Set it for stable tokens across restarts or replicas. |
+| `TRUSTED_PROXIES` | No | - | Comma-separated proxy IPs/CIDRs trusted for `X-Forwarded-For`; empty trusts none. |
+| `RATE_LIMIT_ENABLED` | No | `true` | Enable per-IP rate limiting on all routes. |
+| `REQUESTS_PER_SECOND` | No | `10` | Per-IP token refill rate. |
+| `RATE_BURST` | No | `20` | Per-IP burst capacity. |
 ### Example: Custom Database File
 
 ```yaml

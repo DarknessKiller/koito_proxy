@@ -7,19 +7,17 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"time"
 
 	"github.com/gin-gonic/gin"
 )
 
 type ListenBrainzAuth struct {
 	config     *config.Config
-	cache      *Cache
 	httpClient *http.Client
 }
 
-func NewListenBrainzAuth(cfg *config.Config, cache *Cache, httpClient *http.Client) *ListenBrainzAuth {
-	return &ListenBrainzAuth{config: cfg, cache: cache, httpClient: httpClient}
+func NewListenBrainzAuth(cfg *config.Config, httpClient *http.Client) *ListenBrainzAuth {
+	return &ListenBrainzAuth{config: cfg, httpClient: httpClient}
 }
 
 func (a *ListenBrainzAuth) Middleware() gin.HandlerFunc {
@@ -32,11 +30,6 @@ func (a *ListenBrainzAuth) Middleware() gin.HandlerFunc {
 			return
 		}
 
-		if ok, found := a.cache.Get(token); found && ok {
-			c.Next()
-			return
-		}
-
 		if !a.validateUpstream(c, token) {
 			slog.Warn("listenbrainz token validation failed", "path", c.Request.URL.Path)
 			response.RespondUnauthorized(c, response.ErrInvalidToken)
@@ -44,7 +37,6 @@ func (a *ListenBrainzAuth) Middleware() gin.HandlerFunc {
 			return
 		}
 
-		a.cache.Set(token, 5*time.Minute)
 		c.Next()
 	}
 }

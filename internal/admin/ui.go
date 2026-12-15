@@ -1164,9 +1164,17 @@ function kpOnSearch() {
 }
 
 function kpEsc(s) {
-  var d = document.createElement('div');
-  d.appendChild(document.createTextNode(s));
-  return d.innerHTML;
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function kpCSRF() {
+  var m = document.cookie.match(/(?:^|; )koito_csrf=([^;]+)/);
+  return m ? decodeURIComponent(m[1]) : '';
 }
 
 function kpEscJS(s) {
@@ -1282,7 +1290,7 @@ function kpSaveRule(e) {
 
 	fetch(url, {
     method: method,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': kpCSRF() },
     body: JSON.stringify(raw),
   })
     .then(function (r) {
@@ -1304,7 +1312,7 @@ function kpSaveRule(e) {
 function kpOpenDelete(id) {
   kpDeleteId = id;
   var r = kpRules.find(function (x) { return x.id === id; });
-  var info = r ? kpEsc(r.match_track_name || r.match_artist_name || r.id) : id;
+  var info = r ? (r.match_track_name || r.match_artist_name || r.id) : id;
   document.getElementById('kpDeleteInfo').textContent = 'Rule: ' + info;
   document.getElementById('kpDeleteModal').style.display = 'flex';
 }
@@ -1317,7 +1325,10 @@ function kpCloseDeleteModal() {
 function kpConfirmDelete() {
   if (!kpDeleteId) return;
 
-	fetch('/apis/admin/rules/' + kpDeleteId, { method: 'DELETE' })
+	fetch('/apis/admin/rules/' + kpDeleteId, {
+    method: 'DELETE',
+    headers: { 'X-CSRF-Token': kpCSRF() },
+  })
     .then(function (r) {
       if (r.status === 401) throw new Error('unauthorized');
       if (!r.ok && r.status !== 204) throw new Error('HTTP ' + r.status);

@@ -1,9 +1,9 @@
 package app
 
 import (
-	"context"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"koito_proxy/internal/admin"
@@ -18,30 +18,37 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func (a *App) SetupRoute(ctx context.Context) {
+func (a *App) SetupRoute() {
 
 	r := a.engine
 
 	// Base Router
+	if trusted := parseTrustedProxies(a.config.TrustedProxies); len(trusted) > 0 {
+		if err := r.SetTrustedProxies(trusted); err != nil {
+			slog.Warn("invalid TRUSTED_PROXIES, trusting none", "error", err)
+			_ = r.SetTrustedProxies(nil)
+		}
+	} else {
+		_ = r.SetTrustedProxies(nil)
+	}
+
 	r.Use(
 		limit.BodyLimitMiddleware(5),
 		middleware.RequestIDMiddleware(),
 		GinSlogLogger(),
 		gin.Recovery(),
+		ratelimiter.RateLimitMiddleware(a.config),
 	)
 
-	cache := auth.NewCache()
-	cache.StartCleanup(ctx, 5*time.Minute)
-
-	lbAuth := auth.NewListenBrainzAuth(a.config, cache, a.httpClient)
-	koitoAuth := auth.NewKoitoAuth(a.config, cache, a.httpClient)
+	lbAuth := auth.NewListenBrainzAuth(a.config, a.httpClient)
+	koitoAuth := auth.NewKoitoAuth(a.config, a.httpClient)
 
 	lbHandler := listenbrainz.NewHandler(a.ruleEngine, a.config, a.httpClient)
 	koitoHandler := koito.NewHandler(a.koitoService, a.config, a.httpClient)
 
 	fallbackProxy := proxy.New(a.config).Handler()
 
-	rl := r.Group("", ratelimiter.RateLimitMiddleware(a.config))
+	rl := r.Group("")
 
 	// Koito Proxy Routes
 	{
@@ -68,6 +75,7 @@ func (a *App) SetupRoute(ctx context.Context) {
 		rl.POST(
 			"/apis/web/v1/:entity/:id/merge",
 			koitoAuth.Middleware(),
+			koitoAuth.RequireSameOrigin(),
 			koitoHandler.InterceptMerge,
 		)
 
@@ -75,13 +83,14 @@ func (a *App) SetupRoute(ctx context.Context) {
 			rl.Group("/apis/admin"),
 			a.ruleService,
 			koitoAuth.Middleware(),
+			koitoAuth.RequireCSRF(),
 		)
 	}
 
 	// Koito Upstream Routes
 	{
 
-		fb := r.Group("/apis/web/v1")
+		fb := r.Group("/apis/web/v1", koitoAuth.RequireSameOriginForWeb())
 		fb.GET("/config", fallbackProxy)
 		fb.POST("/login", fallbackProxy)
 		fb.POST("/logout", fallbackProxy)
@@ -147,7 +156,6 @@ func GinSlogLogger() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
 		path := c.Request.URL.Path
-		rawQuery := c.Request.URL.RawQuery
 
 		c.Next()
 
@@ -164,12 +172,20 @@ func GinSlogLogger() gin.HandlerFunc {
 			slog.Int("status", status),
 			slog.String("method", c.Request.Method),
 			slog.String("path", path),
-			slog.String("query", rawQuery),
 			slog.String("ip", c.ClientIP()),
 			slog.String("request_id", getRequestID(c)),
 			slog.Duration("latency", time.Since(start)),
 		)
 	}
+}
+func parseTrustedProxies(raw string) []string {
+	var trusted []string
+	for _, part := range strings.Split(raw, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			trusted = append(trusted, trimmed)
+		}
+	}
+	return trusted
 }
 
 func getRequestID(c *gin.Context) string {
