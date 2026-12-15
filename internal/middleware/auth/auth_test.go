@@ -50,7 +50,7 @@ var _ = Describe("KoitoAuth CSRF Cookie", func() {
 	}
 
 	It("sets koito_csrf cookie on cache hit", func() {
-		cache.Set("valid-session", 15*time.Minute)
+		cache.Set("koito:valid-session", 5*time.Minute)
 
 		rec = doRequest("koito_session=valid-session")
 
@@ -102,7 +102,7 @@ var _ = Describe("KoitoAuth RequireCSRF", func() {
 	BeforeEach(func() {
 		gin.SetMode(gin.TestMode)
 		cache := auth.NewCache()
-		cache.Set(sessionToken, time.Minute)
+		cache.Set("koito:"+sessionToken, time.Minute)
 		authObj := auth.NewKoitoAuth(&config.Config{UpstreamURL: "http://localhost:9999"}, cache, &http.Client{})
 		router = gin.New()
 		router.Use(authObj.Middleware(), authObj.RequireCSRF())
@@ -274,6 +274,64 @@ var _ = Describe("KoitoAuth RequireSameOrigin", func() {
 
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "http://proxy.example/apis/web/v1/listens", nil)
+		r.ServeHTTP(rec, req)
+		Expect(rec.Code).To(Equal(http.StatusOK))
+	})
+})
+
+var _ = Describe("Auth cache isolation", func() {
+	var (
+		cache  *auth.Cache
+		cfg    *config.Config
+		client *http.Client
+	)
+
+	BeforeEach(func() {
+		gin.SetMode(gin.TestMode)
+		cache = auth.NewCache()
+		client = &http.Client{Timeout: time.Second}
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		DeferCleanup(upstream.Close)
+		cfg = &config.Config{UpstreamURL: upstream.URL}
+	})
+
+	It("does not accept a koito cache entry for listenbrainz auth", func() {
+		cache.Set("koito:abc", time.Minute)
+		r := gin.New()
+		r.Use(auth.NewListenBrainzAuth(cfg, cache, client).Middleware())
+		r.POST("/test", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/test", nil)
+		req.Header.Set("Authorization", "abc")
+		r.ServeHTTP(rec, req)
+		Expect(rec.Code).To(Equal(http.StatusUnauthorized))
+	})
+
+	It("does not accept a listenbrainz cache entry for koito auth", func() {
+		cache.Set("lb:abc", time.Minute)
+		r := gin.New()
+		r.Use(auth.NewKoitoAuth(cfg, cache, client).Middleware())
+		r.GET("/test", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/test", nil)
+		req.AddCookie(&http.Cookie{Name: "koito_session", Value: "abc"})
+		r.ServeHTTP(rec, req)
+		Expect(rec.Code).To(Equal(http.StatusUnauthorized))
+	})
+
+	It("accepts a namespaced listenbrainz cache entry", func() {
+		cache.Set("lb:abc", time.Minute)
+		r := gin.New()
+		r.Use(auth.NewListenBrainzAuth(cfg, cache, client).Middleware())
+		r.POST("/test", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/test", nil)
+		req.Header.Set("Authorization", "abc")
 		r.ServeHTTP(rec, req)
 		Expect(rec.Code).To(Equal(http.StatusOK))
 	})

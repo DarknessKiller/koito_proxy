@@ -8,6 +8,11 @@ import (
 	"time"
 )
 
+const (
+	koitoCachePrefix = "koito:"
+	lbCachePrefix    = "lb:"
+)
+
 type CacheItem struct {
 	ExpiresAt time.Time
 }

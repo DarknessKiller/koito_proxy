@@ -32,7 +32,7 @@ func (a *ListenBrainzAuth) Middleware() gin.HandlerFunc {
 			return
 		}
 
-		if ok, found := a.cache.Get(token); found && ok {
+		if ok, found := a.cache.Get(lbCachePrefix + token); found && ok {
 			c.Next()
 			return
 		}
@@ -44,7 +44,7 @@ func (a *ListenBrainzAuth) Middleware() gin.HandlerFunc {
 			return
 		}
 
-		a.cache.Set(token, 5*time.Minute)
+		a.cache.Set(lbCachePrefix+token, 5*time.Minute)
 		c.Next()
 	}
 }

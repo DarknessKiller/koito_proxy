@@ -50,7 +50,7 @@ func (a *KoitoAuth) Middleware() gin.HandlerFunc {
 			return
 		}
 
-		if ok, found := a.cache.Get(session); found && ok {
+		if ok, found := a.cache.Get(koitoCachePrefix + session); found && ok {
 			a.setCSRFCookie(c, session)
 			c.Next()
 			return
@@ -63,7 +63,7 @@ func (a *KoitoAuth) Middleware() gin.HandlerFunc {
 			return
 		}
 
-		a.cache.Set(session, 15*time.Minute)
+		a.cache.Set(koitoCachePrefix+session, 5*time.Minute)
 		a.setCSRFCookie(c, session)
 		c.Next()
 	}
