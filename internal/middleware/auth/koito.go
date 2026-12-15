@@ -14,19 +14,17 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 )
 
 type KoitoAuth struct {
 	config     *config.Config
-	cache      *Cache
 	httpClient *http.Client
 	csrfSecret []byte
 }
 
-func NewKoitoAuth(cfg *config.Config, cache *Cache, httpClient *http.Client) *KoitoAuth {
+func NewKoitoAuth(cfg *config.Config, httpClient *http.Client) *KoitoAuth {
 	secret := []byte(cfg.CSRFSecret)
 	if len(secret) < 32 {
 		if len(secret) > 0 {
@@ -37,7 +35,7 @@ func NewKoitoAuth(cfg *config.Config, cache *Cache, httpClient *http.Client) *Ko
 			panic("failed to generate csrf secret: " + err.Error())
 		}
 	}
-	return &KoitoAuth{config: cfg, cache: cache, httpClient: httpClient, csrfSecret: secret}
+	return &KoitoAuth{config: cfg, httpClient: httpClient, csrfSecret: secret}
 }
 
 func (a *KoitoAuth) Middleware() gin.HandlerFunc {
@@ -50,12 +48,6 @@ func (a *KoitoAuth) Middleware() gin.HandlerFunc {
 			return
 		}
 
-		if ok, found := a.cache.Get(koitoCachePrefix + session); found && ok {
-			a.setCSRFCookie(c, session)
-			c.Next()
-			return
-		}
-
 		if !a.validateUpstream(c.Request.Context(), session) {
 			slog.Warn("koito session validation failed", "path", c.Request.URL.Path)
 			response.RespondUnauthorized(c, response.ErrInvalidKoitoSession)
@@ -63,7 +55,6 @@ func (a *KoitoAuth) Middleware() gin.HandlerFunc {
 			return
 		}
 
-		a.cache.Set(koitoCachePrefix+session, 5*time.Minute)
 		a.setCSRFCookie(c, session)
 		c.Next()
 	}

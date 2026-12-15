@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"log/slog"
 	"net/http"
 	"time"
@@ -18,7 +17,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func (a *App) SetupRoute(ctx context.Context) {
+func (a *App) SetupRoute() {
 
 	r := a.engine
 
@@ -30,11 +29,8 @@ func (a *App) SetupRoute(ctx context.Context) {
 		gin.Recovery(),
 	)
 
-	cache := auth.NewCache()
-	cache.StartCleanup(ctx, 5*time.Minute)
-
-	lbAuth := auth.NewListenBrainzAuth(a.config, cache, a.httpClient)
-	koitoAuth := auth.NewKoitoAuth(a.config, cache, a.httpClient)
+	lbAuth := auth.NewListenBrainzAuth(a.config, a.httpClient)
+	koitoAuth := auth.NewKoitoAuth(a.config, a.httpClient)
 
 	lbHandler := listenbrainz.NewHandler(a.ruleEngine, a.config, a.httpClient)
 	koitoHandler := koito.NewHandler(a.koitoService, a.config, a.httpClient)

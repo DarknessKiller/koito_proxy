@@ -20,14 +20,13 @@ import (
 )
 
 type App struct {
-	engine       *gin.Engine
-	config       *config.Config
+	engine         *gin.Engine
+	config         *config.Config
 	ruleRepository repository.Repository[model.Rule]
-	ruleService  *service.RuleService
-	koitoService *service.KoitoService
-	ruleEngine   *rules.RuleEngine
-	httpClient   *http.Client
-	cancelCleanup context.CancelFunc
+	ruleService    *service.RuleService
+	koitoService   *service.KoitoService
+	ruleEngine     *rules.RuleEngine
+	httpClient     *http.Client
 }
 
 func New() (*App, error) {
@@ -48,9 +47,7 @@ func New() (*App, error) {
 		httpClient:     bs.HttpClient,
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	app.cancelCleanup = cancel
-	app.SetupRoute(ctx)
+	app.SetupRoute()
 
 	return app, nil
 }
@@ -83,8 +80,6 @@ func (a *App) Run() error {
 
 	<-quit
 	slog.Warn("Received termination signal, initiating graceful shutdown...")
-
-	a.cancelCleanup()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

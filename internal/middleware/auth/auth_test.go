@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,48 +22,56 @@ func TestAuth(t *testing.T) {
 	RunSpecs(t, "Auth Suite")
 }
 
-var _ = Describe("KoitoAuth CSRF Cookie", func() {
+func newUpstream(status *atomic.Int32) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(int(status.Load()))
+	}))
+}
+
+var _ = Describe("KoitoAuth Middleware", func() {
 	var (
-		rec     *httptest.ResponseRecorder
-		cache   *auth.Cache
-		cfg     *config.Config
-		handler gin.HandlerFunc
+		router   *gin.Engine
+		status   atomic.Int32
+		upstream *httptest.Server
 	)
 
 	BeforeEach(func() {
 		gin.SetMode(gin.TestMode)
-		cache = auth.NewCache()
-		cfg = &config.Config{UpstreamURL: "http://localhost:9999"}
+		status.Store(http.StatusOK)
+		upstream = newUpstream(&status)
+		DeferCleanup(upstream.Close)
 
-		handler = auth.NewKoitoAuth(cfg, cache, &http.Client{Timeout: 5 * time.Second}).Middleware()
+		cfg := &config.Config{UpstreamURL: upstream.URL}
+		authObj := auth.NewKoitoAuth(cfg, &http.Client{Timeout: time.Second})
+		router = gin.New()
+		router.Use(authObj.Middleware())
+		router.Any("/test", func(c *gin.Context) { c.Status(http.StatusOK) })
 	})
 
 	doRequest := func(cookie string) *httptest.ResponseRecorder {
-		rec = httptest.NewRecorder()
-		ctx, _ := gin.CreateTestContext(rec)
-		req := httptest.NewRequest("POST", "/apis/admin/rules", nil)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/test", nil)
 		if cookie != "" {
-			req.Header.Set("Cookie", cookie)
+			req.AddCookie(&http.Cookie{Name: "koito_session", Value: cookie})
 		}
-		ctx.Request = req
-		handler(ctx)
+		router.ServeHTTP(rec, req)
 		return rec
 	}
 
-	It("sets koito_csrf cookie on cache hit", func() {
-		cache.Set("koito:valid-session", 5*time.Minute)
-
-		rec = doRequest("koito_session=valid-session")
-
-		cookies := rec.Result().Cookies()
-		var csrfCookie *http.Cookie
-		for _, c := range cookies {
+	findCSRFCookie := func(rec *httptest.ResponseRecorder) *http.Cookie {
+		for _, c := range rec.Result().Cookies() {
 			if c.Name == "koito_csrf" {
-				csrfCookie = c
-				break
+				return c
 			}
 		}
+		return nil
+	}
 
+	It("sets koito_csrf cookie on valid session", func() {
+		rec := doRequest("valid-session")
+		Expect(rec.Code).To(Equal(http.StatusOK))
+
+		csrfCookie := findCSRFCookie(rec)
 		Expect(csrfCookie).NotTo(BeNil())
 		Expect(csrfCookie.Value).To(HaveLen(64))
 		_, err := hex.DecodeString(csrfCookie.Value)
@@ -73,21 +82,22 @@ var _ = Describe("KoitoAuth CSRF Cookie", func() {
 	})
 
 	It("does not set koito_csrf cookie on auth failure", func() {
-		rec = doRequest("koito_session=invalid-session")
-
-		cookies := rec.Result().Cookies()
-		for _, c := range cookies {
-			Expect(c.Name).NotTo(Equal("koito_csrf"))
-		}
+		status.Store(http.StatusUnauthorized)
+		rec := doRequest("invalid-session")
+		Expect(rec.Code).To(Equal(http.StatusUnauthorized))
+		Expect(findCSRFCookie(rec)).To(BeNil())
 	})
 
 	It("does not set koito_csrf cookie without session", func() {
-		rec = doRequest("")
+		rec := doRequest("")
+		Expect(rec.Code).To(Equal(http.StatusUnauthorized))
+		Expect(findCSRFCookie(rec)).To(BeNil())
+	})
 
-		cookies := rec.Result().Cookies()
-		for _, c := range cookies {
-			Expect(c.Name).NotTo(Equal("koito_csrf"))
-		}
+	It("revalidates upstream on every request", func() {
+		Expect(doRequest("valid-session").Code).To(Equal(http.StatusOK))
+		status.Store(http.StatusUnauthorized)
+		Expect(doRequest("valid-session").Code).To(Equal(http.StatusUnauthorized))
 	})
 })
 
@@ -101,14 +111,16 @@ var _ = Describe("KoitoAuth RequireCSRF", func() {
 
 	BeforeEach(func() {
 		gin.SetMode(gin.TestMode)
-		cache := auth.NewCache()
-		cache.Set("koito:"+sessionToken, time.Minute)
-		authObj := auth.NewKoitoAuth(&config.Config{UpstreamURL: "http://localhost:9999"}, cache, &http.Client{})
+		var status atomic.Int32
+		status.Store(http.StatusOK)
+		upstream := newUpstream(&status)
+		DeferCleanup(upstream.Close)
+
+		cfg := &config.Config{UpstreamURL: upstream.URL}
+		authObj := auth.NewKoitoAuth(cfg, &http.Client{Timeout: time.Second})
 		router = gin.New()
 		router.Use(authObj.Middleware(), authObj.RequireCSRF())
-		router.Any("/test", func(c *gin.Context) {
-			c.Status(http.StatusOK)
-		})
+		router.Any("/test", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/test", nil)
@@ -177,7 +189,7 @@ var _ = Describe("KoitoAuth RequireSameOrigin", func() {
 	BeforeEach(func() {
 		gin.SetMode(gin.TestMode)
 		router = gin.New()
-		authObj := auth.NewKoitoAuth(&config.Config{UpstreamURL: "http://localhost:9999"}, auth.NewCache(), &http.Client{})
+		authObj := auth.NewKoitoAuth(&config.Config{UpstreamURL: "http://localhost:9999"}, &http.Client{})
 		router.Use(authObj.RequireSameOrigin())
 		router.Any("/test", func(c *gin.Context) {
 			c.Status(http.StatusOK)
@@ -221,16 +233,13 @@ var _ = Describe("KoitoAuth RequireSameOrigin", func() {
 	It("allows safe methods without Origin", func() {
 		Expect(doRequest(http.MethodGet, "", "")).To(Equal(http.StatusOK))
 	})
-	It("allows safe methods without Origin", func() {
-		Expect(doRequest(http.MethodGet, "", "")).To(Equal(http.StatusOK))
-	})
 
 	It("allows configured PublicURL host when request Host differs", func() {
 		r := gin.New()
 		authObj := auth.NewKoitoAuth(&config.Config{
 			UpstreamURL: "http://localhost:9999",
 			PublicURL:   "https://music.example.com",
-		}, auth.NewCache(), &http.Client{})
+		}, &http.Client{})
 		r.Use(authObj.RequireSameOrigin())
 		r.Any("/test", func(c *gin.Context) { c.Status(http.StatusOK) })
 
@@ -240,99 +249,90 @@ var _ = Describe("KoitoAuth RequireSameOrigin", func() {
 		r.ServeHTTP(rec, req)
 		Expect(rec.Code).To(Equal(http.StatusOK))
 	})
+})
+
+var _ = Describe("KoitoAuth RequireSameOriginForWeb", func() {
+	var router *gin.Engine
+
+	BeforeEach(func() {
+		gin.SetMode(gin.TestMode)
+		authObj := auth.NewKoitoAuth(&config.Config{UpstreamURL: "http://localhost:9999"}, &http.Client{})
+		router = gin.New()
+		router.Use(authObj.RequireSameOriginForWeb())
+		router.Any("/*path", func(c *gin.Context) { c.Status(http.StatusOK) })
+	})
+
+	doRequest := func(path, origin string, withCookie bool) int {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "http://proxy.example"+path, nil)
+		if withCookie {
+			req.AddCookie(&http.Cookie{Name: "koito_session", Value: "abc"})
+		}
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		router.ServeHTTP(rec, req)
+		return rec.Code
+	}
 
 	It("rejects cookie-less login without Origin", func() {
-		r := gin.New()
-		authObj := auth.NewKoitoAuth(&config.Config{UpstreamURL: "http://localhost:9999"}, auth.NewCache(), &http.Client{})
-		r.Use(authObj.RequireSameOriginForWeb())
-		r.Any("/apis/web/v1/login", func(c *gin.Context) { c.Status(http.StatusOK) })
-
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "http://proxy.example/apis/web/v1/login", nil)
-		r.ServeHTTP(rec, req)
-		Expect(rec.Code).To(Equal(http.StatusForbidden))
+		Expect(doRequest("/apis/web/v1/login", "", false)).To(Equal(http.StatusForbidden))
 	})
 
 	It("rejects cookie-carrying mutations without Origin", func() {
-		r := gin.New()
-		authObj := auth.NewKoitoAuth(&config.Config{UpstreamURL: "http://localhost:9999"}, auth.NewCache(), &http.Client{})
-		r.Use(authObj.RequireSameOriginForWeb())
-		r.Any("/apis/web/v1/listens", func(c *gin.Context) { c.Status(http.StatusOK) })
-
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "http://proxy.example/apis/web/v1/listens", nil)
-		req.AddCookie(&http.Cookie{Name: "koito_session", Value: "abc"})
-		r.ServeHTTP(rec, req)
-		Expect(rec.Code).To(Equal(http.StatusForbidden))
+		Expect(doRequest("/apis/web/v1/listens", "", true)).To(Equal(http.StatusForbidden))
 	})
 
 	It("allows cookie-less non-login mutations for token clients", func() {
-		r := gin.New()
-		authObj := auth.NewKoitoAuth(&config.Config{UpstreamURL: "http://localhost:9999"}, auth.NewCache(), &http.Client{})
-		r.Use(authObj.RequireSameOriginForWeb())
-		r.Any("/apis/web/v1/listens", func(c *gin.Context) { c.Status(http.StatusOK) })
+		Expect(doRequest("/apis/web/v1/listens", "", false)).To(Equal(http.StatusOK))
+	})
 
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "http://proxy.example/apis/web/v1/listens", nil)
-		r.ServeHTTP(rec, req)
-		Expect(rec.Code).To(Equal(http.StatusOK))
+	It("allows same-origin browser mutations", func() {
+		Expect(doRequest("/apis/web/v1/listens", "http://proxy.example", true)).To(Equal(http.StatusOK))
+		Expect(doRequest("/apis/web/v1/login", "http://proxy.example", false)).To(Equal(http.StatusOK))
 	})
 })
 
-var _ = Describe("Auth cache isolation", func() {
+var _ = Describe("ListenBrainzAuth Middleware", func() {
 	var (
-		cache  *auth.Cache
-		cfg    *config.Config
-		client *http.Client
+		router   *gin.Engine
+		status   atomic.Int32
+		upstream *httptest.Server
 	)
 
 	BeforeEach(func() {
 		gin.SetMode(gin.TestMode)
-		cache = auth.NewCache()
-		client = &http.Client{Timeout: time.Second}
-		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusUnauthorized)
-		}))
+		status.Store(http.StatusOK)
+		upstream = newUpstream(&status)
 		DeferCleanup(upstream.Close)
-		cfg = &config.Config{UpstreamURL: upstream.URL}
+
+		cfg := &config.Config{UpstreamURL: upstream.URL}
+		authObj := auth.NewListenBrainzAuth(cfg, &http.Client{Timeout: time.Second})
+		router = gin.New()
+		router.Use(authObj.Middleware())
+		router.POST("/test", func(c *gin.Context) { c.Status(http.StatusOK) })
 	})
 
-	It("does not accept a koito cache entry for listenbrainz auth", func() {
-		cache.Set("koito:abc", time.Minute)
-		r := gin.New()
-		r.Use(auth.NewListenBrainzAuth(cfg, cache, client).Middleware())
-		r.POST("/test", func(c *gin.Context) { c.Status(http.StatusOK) })
-
+	It("accepts a valid Authorization token", func() {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/test", nil)
-		req.Header.Set("Authorization", "abc")
-		r.ServeHTTP(rec, req)
-		Expect(rec.Code).To(Equal(http.StatusUnauthorized))
-	})
-
-	It("does not accept a listenbrainz cache entry for koito auth", func() {
-		cache.Set("lb:abc", time.Minute)
-		r := gin.New()
-		r.Use(auth.NewKoitoAuth(cfg, cache, client).Middleware())
-		r.GET("/test", func(c *gin.Context) { c.Status(http.StatusOK) })
-
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		req.AddCookie(&http.Cookie{Name: "koito_session", Value: "abc"})
-		r.ServeHTTP(rec, req)
-		Expect(rec.Code).To(Equal(http.StatusUnauthorized))
-	})
-
-	It("accepts a namespaced listenbrainz cache entry", func() {
-		cache.Set("lb:abc", time.Minute)
-		r := gin.New()
-		r.Use(auth.NewListenBrainzAuth(cfg, cache, client).Middleware())
-		r.POST("/test", func(c *gin.Context) { c.Status(http.StatusOK) })
-
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/test", nil)
-		req.Header.Set("Authorization", "abc")
-		r.ServeHTTP(rec, req)
+		req.Header.Set("Authorization", "Bearer abc")
+		router.ServeHTTP(rec, req)
 		Expect(rec.Code).To(Equal(http.StatusOK))
+	})
+
+	It("rejects a revoked token without caching it", func() {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/test", nil)
+		req.Header.Set("Authorization", "Bearer abc")
+		router.ServeHTTP(rec, req)
+		Expect(rec.Code).To(Equal(http.StatusOK))
+
+		status.Store(http.StatusUnauthorized)
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodPost, "/test", nil)
+		req.Header.Set("Authorization", "Bearer abc")
+		router.ServeHTTP(rec, req)
+		Expect(rec.Code).To(Equal(http.StatusUnauthorized))
 	})
 })
