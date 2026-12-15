@@ -241,27 +241,39 @@ var _ = Describe("KoitoAuth RequireSameOrigin", func() {
 		Expect(rec.Code).To(Equal(http.StatusOK))
 	})
 
-	It("rejects cookie-less mutations without Origin", func() {
+	It("rejects cookie-less login without Origin", func() {
 		r := gin.New()
 		authObj := auth.NewKoitoAuth(&config.Config{UpstreamURL: "http://localhost:9999"}, auth.NewCache(), &http.Client{})
-		r.Use(authObj.RequireSameOrigin())
-		r.Any("/test", func(c *gin.Context) { c.Status(http.StatusOK) })
+		r.Use(authObj.RequireSameOriginForWeb())
+		r.Any("/apis/web/v1/login", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "http://proxy.example/test", nil)
+		req := httptest.NewRequest(http.MethodPost, "http://proxy.example/apis/web/v1/login", nil)
 		r.ServeHTTP(rec, req)
 		Expect(rec.Code).To(Equal(http.StatusForbidden))
 	})
 
-	It("accepts matching Origin without session cookie", func() {
+	It("rejects cookie-carrying mutations without Origin", func() {
 		r := gin.New()
 		authObj := auth.NewKoitoAuth(&config.Config{UpstreamURL: "http://localhost:9999"}, auth.NewCache(), &http.Client{})
-		r.Use(authObj.RequireSameOrigin())
-		r.Any("/test", func(c *gin.Context) { c.Status(http.StatusOK) })
+		r.Use(authObj.RequireSameOriginForWeb())
+		r.Any("/apis/web/v1/listens", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "http://proxy.example/test", nil)
-		req.Header.Set("Origin", "http://proxy.example")
+		req := httptest.NewRequest(http.MethodPost, "http://proxy.example/apis/web/v1/listens", nil)
+		req.AddCookie(&http.Cookie{Name: "koito_session", Value: "abc"})
+		r.ServeHTTP(rec, req)
+		Expect(rec.Code).To(Equal(http.StatusForbidden))
+	})
+
+	It("allows cookie-less non-login mutations for token clients", func() {
+		r := gin.New()
+		authObj := auth.NewKoitoAuth(&config.Config{UpstreamURL: "http://localhost:9999"}, auth.NewCache(), &http.Client{})
+		r.Use(authObj.RequireSameOriginForWeb())
+		r.Any("/apis/web/v1/listens", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "http://proxy.example/apis/web/v1/listens", nil)
 		r.ServeHTTP(rec, req)
 		Expect(rec.Code).To(Equal(http.StatusOK))
 	})

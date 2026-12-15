@@ -83,7 +83,7 @@ func (a *App) SetupRoute(ctx context.Context) {
 	// Koito Upstream Routes
 	{
 
-		fb := r.Group("/apis/web/v1", koitoAuth.RequireSameOrigin())
+		fb := r.Group("/apis/web/v1", koitoAuth.RequireSameOriginForWeb())
 		fb.GET("/config", fallbackProxy)
 		fb.POST("/login", fallbackProxy)
 		fb.POST("/logout", fallbackProxy)

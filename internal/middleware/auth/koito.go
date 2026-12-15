@@ -146,6 +146,30 @@ func (a *KoitoAuth) RequireSameOrigin() gin.HandlerFunc {
 	}
 }
 
+// RequireSameOriginForWeb applies same-origin checks to browser-facing Koito
+// mutations: any request carrying koito_session, plus the login endpoint.
+// API-key/token clients without a session cookie pass through.
+func (a *KoitoAuth) RequireSameOriginForWeb() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if isSafeMethod(c.Request.Method) {
+			c.Next()
+			return
+		}
+		session, err := c.Cookie("koito_session")
+		hasSession := err == nil && session != ""
+		isLogin := c.Request.URL.Path == "/apis/web/v1/login"
+		if !hasSession && !isLogin {
+			c.Next()
+			return
+		}
+		if !a.sameOrigin(c) {
+			a.rejectOrigin(c)
+			return
+		}
+		c.Next()
+	}
+}
+
 func (a *KoitoAuth) rejectOrigin(c *gin.Context) {
 	slog.Warn("same-origin validation failed", "path", c.Request.URL.Path)
 	c.AbortWithStatusJSON(http.StatusForbidden, response.ErrorResponse{Error: "invalid_origin"})
