@@ -165,7 +165,7 @@ func ruleToResponse(r model.Rule) RuleResponse {
 		ID:                 r.ID.String(),
 		MatchArtistNames:   r.MatchArtistNames,
 		ReplaceArtistNames: r.ReplaceArtistNames,
-		Enabled:            *r.Enabled,
+		Enabled:            r.Enabled != nil && *r.Enabled,
 		CreatedAt:          r.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
 		UpdatedAt:          r.UpdatedAt.Format("2006-01-02T15:04:05Z07:00"),
 	}
@@ -204,6 +204,10 @@ func ruleToResponse(r model.Rule) RuleResponse {
 }
 
 func requestToRule(req RuleRequest) *model.Rule {
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
 	return &model.Rule{
 		MatchTrackName:      nullStr(req.MatchTrackName),
 		MatchArtistName:     nullStr(req.MatchArtistName),
@@ -215,7 +219,7 @@ func requestToRule(req RuleRequest) *model.Rule {
 		ReplaceArtistName:   nullStr(req.ReplaceArtistName),
 		ReplaceReleaseName:  nullStr(req.ReplaceReleaseName),
 		ReplaceArtistNames:  req.ReplaceArtistNames,
-		Enabled:             req.Enabled,
+		Enabled:             &enabled,
 	}
 }
 

@@ -37,13 +37,6 @@ func (h *Handler) InterceptSubmitListen(c *gin.Context) {
 		return
 	}
 
-	originalBody, err := json.Marshal(req)
-	if err != nil {
-		slog.Error("failed to marshal original listenbrainz request", "error", err)
-		response.RespondInternalError(c)
-		return
-	}
-
 	if h.ruleEngine != nil {
 		for i := range req.Payload {
 			h.ruleEngine.Apply(&req.Payload[i].TrackMetaData)
@@ -91,11 +84,6 @@ func (h *Handler) InterceptSubmitListen(c *gin.Context) {
 		return
 	}
 	defer resp.Body.Close()
-
-	slog.Debug("koito submit listen intercepted",
-		"original_body", string(originalBody),
-		"modified_body", string(modifiedBytes),
-	)
 
 	c.DataFromReader(resp.StatusCode, resp.ContentLength, resp.Header.Get("Content-Type"), resp.Body, nil)
 }

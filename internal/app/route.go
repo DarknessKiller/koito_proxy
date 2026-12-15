@@ -156,7 +156,6 @@ func GinSlogLogger() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
 		path := c.Request.URL.Path
-		rawQuery := c.Request.URL.RawQuery
 
 		c.Next()
 
@@ -173,7 +172,6 @@ func GinSlogLogger() gin.HandlerFunc {
 			slog.Int("status", status),
 			slog.String("method", c.Request.Method),
 			slog.String("path", path),
-			slog.String("query", rawQuery),
 			slog.String("ip", c.ClientIP()),
 			slog.String("request_id", getRequestID(c)),
 			slog.Duration("latency", time.Since(start)),

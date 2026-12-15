@@ -54,11 +54,12 @@ func New() (*App, error) {
 
 func (a *App) Run() error {
 	server := &http.Server{
-		Addr:         ":" + a.config.Port,
-		Handler:      a.engine,
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 15 * time.Second,
-		IdleTimeout:  60 * time.Second,
+		Addr:              ":" + a.config.Port,
+		Handler:           a.engine,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	quit := make(chan os.Signal, 1)
