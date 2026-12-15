@@ -168,7 +168,11 @@ var _ = Describe("KoitoAuth RequireCSRF", func() {
 	})
 
 	It("rejects mismatched tokens", func() {
-		Expect(doRequest(http.MethodPost, csrfToken, csrfToken[:63]+"b")).To(Equal(http.StatusForbidden))
+		tampered := csrfToken[:63] + "0"
+		if tampered == csrfToken {
+			tampered = csrfToken[:63] + "1"
+		}
+		Expect(doRequest(http.MethodPost, csrfToken, tampered)).To(Equal(http.StatusForbidden))
 	})
 
 	It("rejects a planted token even when header matches cookie", func() {
