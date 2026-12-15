@@ -118,7 +118,6 @@ services:
     restart: unless-stopped
 ```
 
-The container runs as UID `65532`; ensure the bind-mounted data directory is writable by that UID (for example `chown -R 65532:65532 ./data`).
 
 ---
 
