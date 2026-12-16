@@ -30,7 +30,9 @@ func NewKoitoService(ruleService *RuleService, cfg *config.Config, httpClient *h
 	}
 }
 
-func (s *KoitoService) CreateMergeRule(ctx context.Context, entity, targetID string, sourceID int64) error {
+// BuildMergeRule fetches source/target metadata and builds the rewrite rule
+// without saving it. Call before the upstream merge: Koito deletes the source.
+func (s *KoitoService) BuildMergeRule(ctx context.Context, entity, targetID string, sourceID int64) (*model.Rule, error) {
 	slog.Info("koito merge request detected", "entity", entity, "target_id", targetID, "source_id", sourceID)
 
 	switch entity {
@@ -41,33 +43,39 @@ func (s *KoitoService) CreateMergeRule(ctx context.Context, entity, targetID str
 	case "album":
 		return s.createAlbumMergeRule(ctx, sourceID, targetID)
 	default:
-		return fmt.Errorf("unsupported entity type: %s", entity)
+		return nil, fmt.Errorf("unsupported entity type: %s", entity)
 	}
 }
 
-func (s *KoitoService) createTrackMergeRule(ctx context.Context, sourceID int64, targetID string) error {
+// SaveMergeRule persists a rule from BuildMergeRule. Call only after the
+// upstream merge succeeded.
+func (s *KoitoService) SaveMergeRule(ctx context.Context, rule *model.Rule) error {
+	return s.ruleService.Create(ctx, rule)
+}
+
+func (s *KoitoService) createTrackMergeRule(ctx context.Context, sourceID int64, targetID string) (*model.Rule, error) {
 	source, err := s.fetchTrack(ctx, sourceID)
 	if err != nil {
-		return fmt.Errorf("fetch source track: %w", err)
+		return nil, fmt.Errorf("fetch source track: %w", err)
 	}
 
 	sourceAlbum, err := s.fetchAlbum(ctx, source.AlbumID)
 	if err != nil {
-		return fmt.Errorf("fetch release: %w", err)
+		return nil, fmt.Errorf("fetch release: %w", err)
 	}
 
 	target, err := s.fetchTrackString(ctx, targetID)
 	if err != nil {
-		return fmt.Errorf("fetch target track: %w", err)
+		return nil, fmt.Errorf("fetch target track: %w", err)
 	}
 
 	targetAlbum, err := s.fetchAlbum(ctx, target.AlbumID)
 	if err != nil {
-		return fmt.Errorf("fetch release: %w", err)
+		return nil, fmt.Errorf("fetch release: %w", err)
 	}
 
 	if len(source.Artists) == 0 || len(target.Artists) == 0 {
-		return fmt.Errorf("source or target artist is empty")
+		return nil, fmt.Errorf("source or target artist is empty")
 	}
 
 	matchSourceArtists := make([]string, 0, len(source.Artists))
@@ -92,17 +100,17 @@ func (s *KoitoService) createTrackMergeRule(ctx context.Context, sourceID int64,
 		Enabled:            new(true),
 	}
 
-	return s.ruleService.Create(ctx, &rule)
+	return &rule, nil
 }
 
-func (s *KoitoService) createArtistMergeRule(ctx context.Context, sourceID int64, targetID string) error {
+func (s *KoitoService) createArtistMergeRule(ctx context.Context, sourceID int64, targetID string) (*model.Rule, error) {
 	source, err := s.fetchArtist(ctx, sourceID)
 	if err != nil {
-		return fmt.Errorf("fetch source artist: %w", err)
+		return nil, fmt.Errorf("fetch source artist: %w", err)
 	}
 	target, err := s.fetchArtistString(ctx, targetID)
 	if err != nil {
-		return fmt.Errorf("fetch target artist: %w", err)
+		return nil, fmt.Errorf("fetch target artist: %w", err)
 	}
 
 	rule := model.Rule{
@@ -111,26 +119,26 @@ func (s *KoitoService) createArtistMergeRule(ctx context.Context, sourceID int64
 		Enabled:           new(true),
 	}
 
-	return s.ruleService.Create(ctx, &rule)
+	return &rule, nil
 }
 
-func (s *KoitoService) createAlbumMergeRule(ctx context.Context, sourceID int64, targetID string) error {
+func (s *KoitoService) createAlbumMergeRule(ctx context.Context, sourceID int64, targetID string) (*model.Rule, error) {
 	source, err := s.fetchAlbum(ctx, sourceID)
 	if err != nil {
-		return fmt.Errorf("fetch source album: %w", err)
+		return nil, fmt.Errorf("fetch source album: %w", err)
 	}
 	target, err := s.fetchAlbumString(ctx, targetID)
 	if err != nil {
-		return fmt.Errorf("fetch target album: %w", err)
+		return nil, fmt.Errorf("fetch target album: %w", err)
 	}
 
 	rule := model.Rule{
-		MatchReleaseName:  newNullString(source.Title),
+		MatchReleaseName:   newNullString(source.Title),
 		ReplaceReleaseName: newNullString(target.Title),
-		Enabled:           new(true),
+		Enabled:            new(true),
 	}
 
-	return s.ruleService.Create(ctx, &rule)
+	return &rule, nil
 }
 
 type koitoTrack struct {

@@ -210,6 +210,34 @@ var _ = Describe("Intercept.Merge", func() {
 		Expect(rec.Code).To(Equal(http.StatusAccepted))
 	})
 
+	It("does not save rule when upstream rejects merge", func() {
+		mockRuleRepository.CreateFunc = func(ctx context.Context, rule *model.Rule) error {
+			Fail("Create should not be called")
+			return nil
+		}
+
+		rec := run("artist", "999",
+			map[string]any{"merge_from_id": 789},
+			func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && r.URL.Path == "/apis/web/v1/artist/789" {
+					w.Write([]byte(`{"id":789,"name":"Old Artist Name"}`))
+					return
+				}
+				if r.Method == http.MethodGet && r.URL.Path == "/apis/web/v1/artist/999" {
+					w.Write([]byte(`{"id":999,"name":"New Artist Name"}`))
+					return
+				}
+				if r.Method == http.MethodPost {
+					w.WriteHeader(http.StatusForbidden)
+					w.Write([]byte(`{"error":"forbidden"}`))
+					return
+				}
+			},
+		)
+
+		Expect(rec.Code).To(Equal(http.StatusForbidden))
+	})
+
 	It("handles album merge", func() {
 
 		mockRuleRepository.CreateFunc = func(ctx context.Context, rule *model.Rule) error {

@@ -90,8 +90,10 @@ func (h *Handler) InterceptMerge(c *gin.Context) {
 		}
 	}
 
-	if err := h.koitoService.CreateMergeRule(c.Request.Context(), entity, targetID, req.MergeFromID); err != nil {
-		slog.Error("koito merge rule add failed", "entity", entity, "target_id", targetID, "merge_from_id", req.MergeFromID, "error", err)
+	// Build before merging: upstream deletes the source entity on merge.
+	rule, err := h.koitoService.BuildMergeRule(c.Request.Context(), entity, targetID, req.MergeFromID)
+	if err != nil {
+		slog.Error("koito merge rule build failed", "entity", entity, "target_id", targetID, "merge_from_id", req.MergeFromID, "error", err)
 		response.RespondInternalError(c)
 		return
 	}
@@ -103,6 +105,16 @@ func (h *Handler) InterceptMerge(c *gin.Context) {
 		return
 	}
 	defer resp.Body.Close()
+
+	// Persist only when upstream accepted the merge. Merge already happened,
+	// so a save failure is logged but upstream's response is still returned.
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if err := h.koitoService.SaveMergeRule(c.Request.Context(), rule); err != nil {
+			slog.Error("koito merge rule save failed", "entity", entity, "target_id", targetID, "merge_from_id", req.MergeFromID, "error", err)
+		}
+	} else {
+		slog.Warn("upstream rejected merge, rule not saved", "status", resp.StatusCode, "entity", entity, "target_id", targetID)
+	}
 
 	c.DataFromReader(resp.StatusCode, resp.ContentLength, resp.Header.Get("Content-Type"), resp.Body, nil)
 }
