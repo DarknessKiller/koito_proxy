@@ -37,6 +37,35 @@ type CompiledRule struct {
 
 type engineState struct {
 	rules []CompiledRule
+
+	// Index of rule positions by the most selective match field. Every valid
+	// rule lands in exactly one bucket, so a lookup only touches candidates.
+	byMBID   map[string][]int
+	byTrack  map[string][]int
+	byArtist map[string][]int
+	rest     []int
+}
+
+func newState(rules []CompiledRule) *engineState {
+	s := &engineState{
+		rules:    rules,
+		byMBID:   map[string][]int{},
+		byTrack:  map[string][]int{},
+		byArtist: map[string][]int{},
+	}
+	for i, r := range rules {
+		switch {
+		case r.Match.RecordingMBID.Valid:
+			s.byMBID[r.Match.RecordingMBID.String] = append(s.byMBID[r.Match.RecordingMBID.String], i)
+		case r.Match.TrackName.Valid:
+			s.byTrack[r.Match.TrackName.String] = append(s.byTrack[r.Match.TrackName.String], i)
+		case r.Match.ArtistName.Valid:
+			s.byArtist[r.Match.ArtistName.String] = append(s.byArtist[r.Match.ArtistName.String], i)
+		default:
+			s.rest = append(s.rest, i)
+		}
+	}
+	return s
 }
 
 type RuleEngine struct {
@@ -46,9 +75,7 @@ type RuleEngine struct {
 func NewRuleEngine() *RuleEngine {
 	engine := &RuleEngine{}
 
-	engine.state.Store(&engineState{
-		rules: nil,
-	})
+	engine.state.Store(newState(nil))
 
 	return engine
 }
@@ -68,9 +95,7 @@ func (e *RuleEngine) UpdateRules(rules []model.Rule) {
 		}
 	}
 
-	e.state.Store(&engineState{
-		rules: compiled,
-	})
+	e.state.Store(newState(compiled))
 }
 
 func (e *RuleEngine) Add(rule model.Rule) {
@@ -94,9 +119,7 @@ func (e *RuleEngine) Add(rule model.Rule) {
 	next = append(next, existing...)
 	next = append(next, compiledRule)
 
-	e.state.Store(&engineState{
-		rules: next,
-	})
+	e.state.Store(newState(next))
 }
 
 func compileRule(rule model.Rule) CompiledRule {
@@ -288,19 +311,22 @@ func (e *RuleEngine) Apply(
 	bestPriority := -1
 	var bestRule *CompiledRule
 
-	for i := range state.rules {
-		rule := &state.rules[i]
-		if !rule.Matches(
-			metadata,
-			recordingMBID,
-			durationBucket,
-		) {
-			continue
-		}
+	for _, bucket := range [...][]int{
+		state.byMBID[recordingMBID],
+		state.byTrack[metadata.TrackName],
+		state.byArtist[metadata.ArtistName],
+		state.rest,
+	} {
+		for _, i := range bucket {
+			rule := &state.rules[i]
+			if !rule.Matches(metadata, recordingMBID, durationBucket) {
+				continue
+			}
 
-		if rule.Priority > bestPriority || (rule.Priority == bestPriority && bestRule != nil && rule.ID.String() < bestRule.ID.String()) {
-			bestPriority = rule.Priority
-			bestRule = rule
+			if rule.Priority > bestPriority || (rule.Priority == bestPriority && ksuid.Compare(rule.ID, bestRule.ID) < 0) {
+				bestPriority = rule.Priority
+				bestRule = rule
+			}
 		}
 	}
 
@@ -326,5 +352,5 @@ func (e *RuleEngine) Remove(id ksuid.KSUID) {
 		}
 	}
 
-	e.state.Store(&engineState{rules: next})
+	e.state.Store(newState(next))
 }
